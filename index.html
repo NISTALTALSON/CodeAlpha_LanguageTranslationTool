@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Language Translation Tool</title>
+<style>
+:root{color-scheme:light dark;--bg:#e9eef6;--ink:#131a3a;--pane:#fff;--out:#2533a8;--out-ink:#fff;--hi:#ffcf3f}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1330;--ink:#eef0ff;--pane:#1a2047;--out:#3847c4}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:40px 20px}
+h1{font:700 clamp(2rem,6vw,3.2rem)/1.1 Georgia,serif;margin:0 0 24px}
+.panes{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));border-radius:18px;overflow:hidden}
+section{background:var(--pane);padding:20px;display:flex;flex-direction:column;gap:12px}
+section.output{background:var(--out);color:var(--out-ink)}
+select,button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid currentColor;background:transparent;color:inherit;cursor:pointer}
+option{color:#000;background:#fff}
+textarea,#result{min-height:220px;width:100%;border:0;background:transparent;color:inherit;font:1.35rem/1.6 Georgia,serif;resize:vertical;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row span{margin-left:auto;font-size:.85rem}
+#go{background:var(--hi);color:#131a3a;border:0;font-weight:700;padding:12px 28px}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--hi);outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Say it in another language</h1>
+  <div class="panes">
+    <section>
+      <div class="row"><select id="source" aria-label="Source language"></select><button id="swap">Swap</button></div>
+      <textarea id="text" maxlength="2000" aria-label="Text to translate" placeholder="Type or paste your text"></textarea>
+      <div class="row"><button id="speakIn">Listen</button><span id="count">0 / 2000</span></div>
+    </section>
+    <section class="output">
+      <div class="row"><select id="target" aria-label="Target language"></select></div>
+      <p id="result" aria-live="polite">Your translation appears here.</p>
+      <div class="row"><button id="copy" disabled>Copy</button><button id="speakOut" disabled>Listen</button></div>
+    </section>
+  </div>
+  <p class="row"><button id="go">Translate</button><span id="status" role="status"></span></p>
+</main>
+<script>
+const languages = {en:"English",ml:"Malayalam",hi:"Hindi",ta:"Tamil",te:"Telugu",kn:"Kannada",bn:"Bengali",ar:"Arabic",fr:"French",de:"German",es:"Spanish",it:"Italian",pt:"Portuguese",ru:"Russian",ja:"Japanese",ko:"Korean","zh-CN":"Chinese (Simplified)"};
+const $ = id => document.getElementById(id);
+const { source, target, text, result, status } = Object.fromEntries(
+  ["source","target","text","result","status"].map(id => [id, $(id)]));
+let translation = "", latest = 0;
+
+source.add(new Option("Detect language", "auto"));
+for (const [code, name] of Object.entries(languages)) {
+  source.add(new Option(name, code));
+  target.add(new Option(name, code));
+}
+target.value = "ml";
+
+function clearResult() {
+  latest++;
+  translation = "";
+  result.textContent = "Your translation appears here.";
+  status.textContent = "";
+  $("copy").disabled = $("speakOut").disabled = true;
+}
+
+async function translate() {
+  if (!text.value.trim()) { status.textContent = "Enter some text first."; return; }
+  clearResult();
+  const request = latest;
+  status.textContent = "Translating…";
+  $("go").disabled = true;
+  try {
+    const response = await fetch("/translate", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({text: text.value, source: source.value, target: target.value})
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    if (request !== latest) return;
+    translation = data.translation;
+    result.textContent = translation;
+    status.textContent = "";
+    $("copy").disabled = $("speakOut").disabled = false;
+  } catch (error) {
+    if (request === latest) status.textContent = error.message;
+  } finally {
+    $("go").disabled = false;
+  }
+}
+
+function speak(value, lang) {
+  if (!value.trim()) return;
+  speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(value);
+  if (lang !== "auto") {
+    utterance.lang = lang;
+    const voices = speechSynthesis.getVoices();
+    const voice = voices.find(v => v.lang.startsWith(lang.split("-")[0]));
+    if (voices.length && !voice) { status.textContent = `No ${languages[lang]} voice is installed on this device.`; return; }
+    if (voice) utterance.voice = voice;
+  }
+  speechSynthesis.speak(utterance);
+}
+
+$("go").onclick = translate;
+text.oninput = () => { $("count").textContent = `${text.value.length} / 2000`; clearResult(); };
+text.onkeydown = e => { if (e.ctrlKey && e.key === "Enter" && !$("go").disabled) translate(); };
+source.onchange = target.onchange = clearResult;
+$("swap").onclick = () => {
+  if (source.value === "auto") { status.textContent = "Choose a source language to swap."; return; }
+  [source.value, target.value] = [target.value, source.value];
+  if (translation) text.value = translation.slice(0, 2000);
+  text.oninput();
+};
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText(translation); status.textContent = "Copied."; }
+  catch { status.textContent = "Copy failed. Select the text and copy it."; }
+};
+$("speakIn").onclick = () => speak(text.value, source.value);
+$("speakOut").onclick = () => speak(translation, target.value);
+speechSynthesis.getVoices();
+</script>
+</body>
+</html>
